@@ -486,6 +486,7 @@ class GPTActor(GPT):
         return model
 
 
+
 class GPTRewardModel(nn.Module):
 
     def __init__(self, cfg: TrainingConfig) -> None:
@@ -493,8 +494,13 @@ class GPTRewardModel(nn.Module):
         self.cfg = cfg
         self.backbone = GPT(cfg)
         self.backbone.lm_head = nn.Identity()
-        # no need for LoRA here as we won't have weights anyway
-        self.value_head = nn.Linear(cfg.embedding_dim, 1, bias=False)
+        # Use LoRA for value_head if LoRA is enabled
+        if cfg.lora_rank > 0:
+            self.value_head = lora.Linear(
+                cfg.embedding_dim, 1, bias=False, r=cfg.lora_rank
+            )
+        else:
+            self.value_head = nn.Linear(cfg.embedding_dim, 1, bias=False)
 
     def forward(self, x: Tensor, attention_mask: Tensor = None):
         hidden = self.backbone(x, attention_mask)
@@ -518,7 +524,8 @@ class GPTRewardModel(nn.Module):
                 "backbone.transformer.decoder_blocks.35.ffn.fc2.weight",
                 "backbone.transformer.decoder_blocks.35.ffn.fc2.bias",
                 "backbone.transformer.ln.weight",
-                "backbone.transformer.ln.bias", "value_head.weight"
+                "backbone.transformer.ln.bias",
+                "value_head.weight",
             ]
             for name, param in self.named_parameters():
                 if name not in trainable_params:
@@ -534,16 +541,50 @@ class GPTRewardModel(nn.Module):
     def from_backbone_checkpoint(cls, cfg: TrainingConfig, ckpt_path: str):
         cfg.pretrain = ckpt_path
         model = GPTRewardModel(cfg)
-        model.backbone = GPT.from_checkpoint(cfg, ckpt_path)
+
+        # Load the checkpoint to check if it has LoRA weights
+        checkpoint = torch.load(ckpt_path, map_location="cpu")
+        state_dict = checkpoint["model_state_dict"]
+
+        # Check if the checkpoint contains LoRA weights
+        has_lora = any("lora_A" in key or "lora_B" in key for key in state_dict.keys())
+
+        if has_lora and cfg.lora_rank == 0:
+            # If checkpoint has LoRA but current config doesn't, we need to adjust the config
+            print(
+                "Warning: Checkpoint contains LoRA weights but current config has lora_rank=0. Adjusting config to match checkpoint."
+            )
+            # We need to determine the LoRA rank from the checkpoint
+            for key in state_dict.keys():
+                if "lora_A" in key:
+                    # Extract rank from the shape of lora_A weight
+                    cfg.lora_rank = state_dict[key].shape[0]
+                    break
+
+        # Create the backbone with the adjusted config
+        model.backbone = GPT(cfg)
         model.backbone.lm_head = nn.Identity()
+
+        # Load state dict with strict=False to handle any remaining mismatches
+        missing_keys, unexpected_keys = model.backbone.load_state_dict(
+            state_dict, strict=False
+        )
+
+        if missing_keys:
+            print(
+                f"Missing keys when loading checkpoint: {missing_keys[:10]}..."
+            )  # Show first 10
+        if unexpected_keys:
+            print(
+                f"Unexpected keys when loading checkpoint: {unexpected_keys[:10]}..."
+            )  # Show first 10
+
         return model
 
     @classmethod
-    def from_checkpoint(cls,
-                        cfg: TrainingConfig,
-                        ckpt_path: str,
-                        strict=False,
-                        compile=False):
+    def from_checkpoint(
+        cls, cfg: TrainingConfig, ckpt_path: str, strict=False, compile=False
+    ):
         model = GPTRewardModel(cfg)
         if compile:
             model = torch.compile(model)

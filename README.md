@@ -1,5 +1,7 @@
 # minChatGPT
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 This is a custom project from [Stanford CS224N Winter 2023](https://web.stanford.edu/class/cs224n/) class. The goal of this project is to answer this question
 > Will alignment from human feedback also help small language models such as GPT-2?
 
